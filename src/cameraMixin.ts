@@ -14,11 +14,13 @@ import {
 import { StorageSettings } from "@scrypted/sdk/storage-settings";
 import { OnvifServer } from "./onvifServer";
 import { IpAliasManager } from "./ipAlias";
+import { selectExposedStreams } from "./streamSelection";
 import {
   RtspStreamInfo,
   OnvifServiceConfig,
   DeviceCapabilities,
   OnvifEvent,
+  Resolution,
 } from "./types";
 import os from "os";
 
@@ -76,6 +78,8 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
   };
   private onvifServer: OnvifServer | null = null;
   private discoveredStreams: RtspStreamInfo[] = [];
+  /** Undefined until probed after a discovery; null when the probe found none. */
+  private snapshotResolution: Resolution | null | undefined;
   private discoverInFlight: Promise<void> | null = null;
   private discoveredHasAudio = true;
   private assignedPort: number = 0;
@@ -246,6 +250,7 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
 
   private async _discoverStreams() {
     this.discoveredStreams = [];
+    this.snapshotResolution = undefined;
 
     try {
       const device = systemManager.getDeviceById(
@@ -353,51 +358,62 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
         }
       }
 
-      // If main stream still has no resolution, try probing via snapshot
-      if (
-        this.discoveredStreams.length > 0 &&
-        !this.discoveredStreams[0].width
-      ) {
-        try {
-          const cam = systemManager.getDeviceById(this.id) as unknown as Camera;
-          if (cam?.takePicture) {
-            const mediaObject = await withTimeout(
-              cam.takePicture(),
-              RPC_TIMEOUT_MS,
-              `${this.name} takePicture`,
-            );
-            const buffer = await withTimeout(
-              mediaManager.convertMediaObjectToBuffer(mediaObject, "image/jpeg"),
-              RPC_TIMEOUT_MS,
-              `${this.name} convertMediaObjectToBuffer`,
-            );
-            // Parse JPEG SOF0 marker for resolution
-            const res = this.parseJpegResolution(buffer);
-            if (res) {
-              this.console.log(
-                `${this.name}: detected resolution from snapshot: ${res.width}x${res.height}`,
-              );
-              // Apply only to the stream the snapshot actually reflects (the
-              // primary/main stream). A snapshot corresponds to exactly one
-              // stream, so backfilling every stream that lacks resolution
-              // would falsely advertise sub-streams as having the same
-              // resolution as main.
-              if (!this.discoveredStreams[0].width) {
-                this.discoveredStreams[0].width = res.width;
-                this.discoveredStreams[0].height = res.height;
-              }
-            }
-          }
-        } catch (e) {
-          this.console.warn(
-            `${this.name}: snapshot resolution probe failed: ${(e as Error).message}`,
-          );
-        }
-      }
+      await this.ensureSnapshotResolution();
     } catch (e) {
       this.console.warn(
         `Failed to discover streams for ${this.name}: ${(e as Error).message}`,
       );
+    }
+  }
+
+  private get selectedStreamNames(): string[] {
+    return (
+      (this.storageSettings.values.selectedStreams as string[] | undefined) ??
+      []
+    );
+  }
+
+  /**
+   * At most once per discovery, and only for a MainStream without a size.
+   * Server starts check too: changing the exposed streams doesn't rediscover.
+   */
+  private async ensureSnapshotResolution() {
+    if (this.snapshotResolution !== undefined) return;
+    const [main] = selectExposedStreams(
+      this.discoveredStreams,
+      this.selectedStreamNames,
+    ).streams;
+    if (!main || main.width) return;
+    this.snapshotResolution = await this.probeSnapshotResolution();
+  }
+
+  private async probeSnapshotResolution(): Promise<Resolution | null> {
+    try {
+      const cam = systemManager.getDeviceById(this.id) as unknown as Camera;
+      if (!cam?.takePicture) return null;
+      const mediaObject = await withTimeout(
+        cam.takePicture(),
+        RPC_TIMEOUT_MS,
+        `${this.name} takePicture`,
+      );
+      const buffer = await withTimeout(
+        mediaManager.convertMediaObjectToBuffer(mediaObject, "image/jpeg"),
+        RPC_TIMEOUT_MS,
+        `${this.name} convertMediaObjectToBuffer`,
+      );
+      // Parse JPEG SOF0 marker for resolution
+      const res = this.parseJpegResolution(buffer);
+      if (res) {
+        this.console.log(
+          `${this.name}: detected resolution from snapshot: ${res.width}x${res.height}`,
+        );
+      }
+      return res;
+    } catch (e) {
+      this.console.warn(
+        `${this.name}: snapshot resolution probe failed: ${(e as Error).message}`,
+      );
+      return null;
     }
   }
 
@@ -418,9 +434,7 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
   }
 
   /** Parse JPEG SOF0/SOF2 marker to extract width and height */
-  private parseJpegResolution(
-    buf: Buffer,
-  ): { width: number; height: number } | null {
+  private parseJpegResolution(buf: Buffer): Resolution | null {
     let offset = 0;
     while (offset < buf.length - 1) {
       if (buf[offset] !== 0xff) {
@@ -500,6 +514,8 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
    * serves GetProfiles/GetStreamUri with the Scrypted rebroadcast RTSP URLs.
    */
   private async startOnvifServer() {
+    // Before stopping, so a snapshot probe doesn't lengthen the downtime.
+    await this.ensureSnapshotResolution();
     await this.stopOnvifServer();
 
     if (this.discoveredStreams.length === 0) {
@@ -516,27 +532,17 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
       return;
     }
 
-    // Apply user stream selection. ONVIF/UniFi Protect supports at most 2 profiles
-    // (main + substream), so cap selection at 2. When nothing is selected, fall
-    // back to the first 2 discovered streams to preserve existing behavior.
-    const selected =
-      (this.storageSettings.values.selectedStreams as string[] | undefined) ??
-      [];
-    let streamsToExpose: RtspStreamInfo[];
-    if (selected.length > 0) {
-      streamsToExpose = this.discoveredStreams.filter((s) =>
-        selected.includes(s.name),
+    const selected = this.selectedStreamNames;
+    const { streams: streamsToExpose, selectionUnavailable } =
+      selectExposedStreams(
+        this.discoveredStreams,
+        selected,
+        this.snapshotResolution ?? null,
       );
-      if (streamsToExpose.length === 0) {
-        this.console.warn(
-          `Selected streams [${selected.join(", ")}] not available for ${this.name}, falling back to first 2 streams.`,
-        );
-        streamsToExpose = this.discoveredStreams.slice(0, 2);
-      } else {
-        streamsToExpose = streamsToExpose.slice(0, 2);
-      }
-    } else {
-      streamsToExpose = this.discoveredStreams.slice(0, 2);
+    if (selectionUnavailable) {
+      this.console.warn(
+        `Selected streams [${selected.join(", ")}] not available for ${this.name}, falling back to first 2 streams.`,
+      );
     }
 
     // Log what we're about to expose. Since this plugin only wraps RTSP in ONVIF
