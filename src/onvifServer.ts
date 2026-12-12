@@ -1483,12 +1483,11 @@ export class OnvifServer {
   // ─── WS-Discovery ────────────────────────────────────────────────
 
   private startDiscovery() {
-    if (this.config.proxyMode) {
-      this.startProxyDiscovery();
-      return;
-    }
     try {
-      // Listener socket: receives multicast probes on 0.0.0.0:3702
+      // Listener socket: receives multicast probes on 0.0.0.0:3702. In proxy mode
+      // the camera's proxy container relays them here as unicast instead, so the
+      // reply goes back out through the proxy, from the camera's own IP.
+      const proxyMode = this.config.proxyMode;
       this.discoverySocket = dgram.createSocket({
         type: "udp4",
         reuseAddr: true,
@@ -1514,9 +1513,9 @@ export class OnvifServer {
         }
       });
 
-      this.discoverySocket.bind(WS_DISCOVERY_PORT, () => {
+      this.discoverySocket.bind(proxyMode ? this.assignedPort : WS_DISCOVERY_PORT, () => {
         try {
-          this.discoverySocket!.addMembership(WS_DISCOVERY_ADDR);
+          if (!proxyMode) this.discoverySocket!.addMembership(WS_DISCOVERY_ADDR);
           this.console.log(`WS-Discovery active for ${this.config.deviceName}`);
         } catch (e) {
           this.console.warn(
@@ -1547,40 +1546,6 @@ export class OnvifServer {
     } catch (e) {
       this.console.warn(
         `Failed to start WS-Discovery for ${this.config.deviceName}: ${(e as Error).message}`,
-      );
-    }
-  }
-
-  /**
-   * Proxy mode: the camera's macvlan proxy container joins the WS-Discovery
-   * multicast group on the camera's own IP and relays each probe here, as
-   * unicast UDP on this server's port. Replying to the relay sends the
-   * ProbeMatch back out through the proxy, so the NVR sees it coming from the
-   * camera's IP instead of Scrypted's (UniFi Protect ignores the latter for
-   * new cameras). Scrypted itself no longer answers multicast probes here.
-   */
-  private startProxyDiscovery() {
-    try {
-      this.discoverySocket = dgram.createSocket({ type: "udp4", reuseAddr: true });
-      this.discoverySocket.on("error", (err) => {
-        this.console.warn(`WS-Discovery relay socket error for ${this.config.deviceName}: ${err.message}`);
-      });
-      this.discoverySocket.on("message", (msg, rinfo) => {
-        const message = msg.toString();
-        if (message.includes("Probe") && message.includes("NetworkVideoTransmitter")) {
-          const messageIdMatch = message.match(/<[^>]*MessageID[^>]*>([^<]+)<\//);
-          const probeMessageId = messageIdMatch?.[1] ?? `urn:uuid:${uuidv4()}`;
-          this.sendProbeMatch(rinfo, probeMessageId);
-        }
-      });
-      this.discoverySocket.bind(this.assignedPort, () => {
-        this.console.log(
-          `WS-Discovery active for ${this.config.deviceName} (relayed by proxy ${this.serviceIp}, UDP ${this.assignedPort})`,
-        );
-      });
-    } catch (e) {
-      this.console.warn(
-        `Failed to start WS-Discovery relay for ${this.config.deviceName}: ${(e as Error).message}`,
       );
     }
   }
