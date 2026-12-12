@@ -678,6 +678,10 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
           this.console.error("PTZ forward error", e);
         }
       },
+      getPtzPresets: () => {
+        const cam = systemManager.getDeviceById(this.id) as any;
+        return { ...(cam?.ptzCapabilities?.presets ?? {}) };
+      },
     };
 
     this.onvifServer = new OnvifServer(this.console, config);

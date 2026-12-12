@@ -1233,6 +1233,11 @@ export class OnvifServer {
     this.console.log(
       `PTZ GotoPreset ${presetToken} request for ${this.config.deviceName}`,
     );
+    const presets = this.config.getPtzPresets?.() ?? {};
+    if (!presetToken || presets[presetToken] === undefined) {
+      return this.soapFault("Sender", "No such preset");
+    }
+    this.config.ptzCommand?.({ movement: "Preset", preset: presetToken });
     return soapEnvelope(`<tptz:GotoPresetResponse/>`);
   }
 
@@ -1241,8 +1246,13 @@ export class OnvifServer {
       return soapEnvelope(`<tptz:GetPresetsResponse/>`);
     }
 
-    // Return empty presets — real presets would come from the Scrypted device
-    return soapEnvelope(`<tptz:GetPresetsResponse/>`);
+    // Presets come from the Scrypted device's ptzCapabilities.presets (token → name).
+    const presets = this.config.getPtzPresets?.() ?? {};
+    const items = Object.entries(presets)
+      .map(([token, name]) =>
+        `<tptz:Preset token="${this.escXml(String(token))}"><tt:Name>${this.escXml(String(name))}</tt:Name></tptz:Preset>`)
+      .join("");
+    return soapEnvelope(`<tptz:GetPresetsResponse>${items}</tptz:GetPresetsResponse>`);
   }
 
   private lastStatusLog = "";

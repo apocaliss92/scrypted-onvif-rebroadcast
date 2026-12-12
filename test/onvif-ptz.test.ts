@@ -149,3 +149,49 @@ describe("PTZ GetStatus", () => {
     expect(xml).toContain("PTZ not supported");
   });
 });
+
+describe("PTZ presets", () => {
+  it("GetPresets lists the device's presets (token → name), XML-escaped", async () => {
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ getPtzPresets: () => ({ "1": "Door", "2": "Gate & <Yard>" }) }),
+    );
+    const xml = await route(server, soap("<tptz:GetPresets><tptz:ProfileToken>profile_0</tptz:ProfileToken></tptz:GetPresets>"));
+    expect(xml).toContain('<tptz:Preset token="1"><tt:Name>Door</tt:Name></tptz:Preset>');
+    expect(xml).toContain('<tptz:Preset token="2"><tt:Name>Gate &amp; &lt;Yard&gt;</tt:Name></tptz:Preset>');
+  });
+
+  it("GetPresets answers an empty list when the device has no presets", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig());
+    const xml = await route(server, soap("<tptz:GetPresets/>"));
+    expect(xml).toContain("<tptz:GetPresetsResponse></tptz:GetPresetsResponse>");
+  });
+
+  it("GotoPreset forwards a known token as a Preset movement", async () => {
+    const commands: any[] = [];
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ getPtzPresets: () => ({ "2": "Gate" }), ptzCommand: (c) => commands.push(c) }),
+    );
+    const xml = await route(
+      server,
+      soap("<tptz:GotoPreset><tptz:ProfileToken>profile_0</tptz:ProfileToken><tptz:PresetToken>2</tptz:PresetToken></tptz:GotoPreset>"),
+    );
+    expect(xml).toContain("GotoPresetResponse");
+    expect(commands).toEqual([{ movement: "Preset", preset: "2" }]);
+  });
+
+  it("GotoPreset answers a fault for an unknown token and sends nothing", async () => {
+    const commands: any[] = [];
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ getPtzPresets: () => ({ "2": "Gate" }), ptzCommand: (c) => commands.push(c) }),
+    );
+    const xml = await route(
+      server,
+      soap("<tptz:GotoPreset><tptz:ProfileToken>profile_0</tptz:ProfileToken><tptz:PresetToken>9</tptz:PresetToken></tptz:GotoPreset>"),
+    );
+    expect(xml).toContain("No such preset");
+    expect(commands).toEqual([]);
+  });
+});
