@@ -96,3 +96,56 @@ describe("SOAP request handling", () => {
     expect(await res.text()).toContain("Internal server error");
   });
 });
+
+describe("PTZ GetStatus", () => {
+  const getStatus = soap("<tptz:GetStatus><tptz:ProfileToken>profile_0</tptz:ProfileToken></tptz:GetStatus>");
+
+  it("reports the device's position and MOVING while it moves", async () => {
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ getPtzPosition: async () => ({ pan: -0.206, tilt: -0.6, moving: true }) }),
+    );
+    const xml = await route(server, getStatus);
+    expect(xml).toContain("GetStatusResponse");
+    expect(xml).toMatch(/<tt:PanTilt x="-0.206" y="-0.6" space="[^"]*PositionGenericSpace"\/>/);
+    expect(xml).toContain("<tt:PanTilt>MOVING</tt:PanTilt>");
+  });
+
+  it("reports IDLE and clamps the position to -1..1", async () => {
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ getPtzPosition: async () => ({ pan: 1.5, tilt: -3 }) }),
+    );
+    const xml = await route(server, getStatus);
+    expect(xml).toMatch(/<tt:PanTilt x="1" y="-1" /);
+    expect(xml).toContain("<tt:PanTilt>IDLE</tt:PanTilt>");
+  });
+
+  it("answers a fault when the device tracks its position but it is unknown", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig({ getPtzPosition: async () => undefined }));
+    const xml = await route(server, getStatus);
+    expect(xml).toContain("<s:Fault>");
+    expect(xml).toContain("Position currently unknown");
+    expect(xml).not.toContain("GetStatusResponse");
+  });
+
+  it("keeps reporting (0, 0) for a device that doesn't track its position", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig({ getPtzPosition: async () => null }));
+    const xml = await route(server, getStatus);
+    expect(xml).toMatch(/<tt:PanTilt x="0" y="0" /);
+    expect(xml).toContain("<tt:PanTilt>IDLE</tt:PanTilt>");
+  });
+
+  it("keeps reporting (0, 0) when no position callback is configured", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig());
+    const xml = await route(server, getStatus);
+    expect(xml).toMatch(/<tt:PanTilt x="0" y="0" /);
+  });
+
+  it("answers a fault for a camera without PTZ", async () => {
+    const config = makeConfig({ getPtzPosition: async () => ({ pan: 0.5, tilt: 0.5 }) });
+    config.capabilities.hasPtz = false;
+    const xml = await route(new OnvifServer(quietConsole, config), getStatus);
+    expect(xml).toContain("PTZ not supported");
+  });
+});

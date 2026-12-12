@@ -51,4 +51,9 @@ export interface OnvifServiceConfig {
     getSnapshot?: () => Promise<Buffer>;
     /** Callback to forward a PTZ command to the camera (Scrypted PanTiltZoomCommand). */
     ptzCommand?: (command: { movement?: string; pan?: number; tilt?: number; speed?: number }) => void;
+    /**
+     * Current position in ONVIF generic space (-1..1). null = the device doesn't track its
+     * position (GetStatus reports 0,0 as before); undefined = it does, but it's unknown now.
+     */
+    getPtzPosition?: () => Promise<{ pan: number; tilt: number; moving?: boolean } | null | undefined>;
 }

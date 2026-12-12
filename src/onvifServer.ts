@@ -1245,20 +1245,58 @@ export class OnvifServer {
     return soapEnvelope(`<tptz:GetPresetsResponse/>`);
   }
 
-  private ptzGetStatus(body: string): string {
+  private lastStatusLog = "";
+
+  /**
+   * GetStatus reports the device's real position when it provides one (config.getPtzPosition).
+   * UniFi Protect saves its presets from this position and recalls them with AbsoluteMove,
+   * so a fixed (0, 0) would send every Protect preset to the centre.
+   */
+  private async ptzGetStatus(body: string): Promise<string> {
     if (!this.config.capabilities.hasPtz) {
       return this.soapFault("Sender", "PTZ not supported");
+    }
+    let x = 0;
+    let y = 0;
+    let moving = false;
+    let known = false;
+    let tracked = false;
+    try {
+      const pos = await this.config.getPtzPosition?.();
+      tracked = pos !== null && pos !== undefined ? true : pos === undefined && !!this.config.getPtzPosition;
+      if (pos && Number.isFinite(pos.pan) && Number.isFinite(pos.tilt)) {
+        x = Math.min(1, Math.max(-1, pos.pan));
+        y = Math.min(1, Math.max(-1, pos.tilt));
+        moving = !!pos.moving;
+        known = true;
+      }
+    } catch (e) {
+      this.console.warn(`PTZ GetStatus position failed for ${this.config.deviceName}: ${(e as Error).message}`);
+    }
+    if (!known && tracked) {
+      // The device tracks its position but it is unknown right now: a fault is better than
+      // (0, 0), which an NVR would store as a preset at the centre.
+      if (this.lastStatusLog !== "unknown") {
+        this.lastStatusLog = "unknown";
+        this.console.warn(`PTZ GetStatus: position unknown for ${this.config.deviceName}`);
+      }
+      return this.soapFault("Receiver", "Position currently unknown");
+    }
+    const line = `PTZ GetStatus (${x}, ${y})${moving ? " moving" : ""} for ${this.config.deviceName}`;
+    if (line !== this.lastStatusLog) {
+      this.lastStatusLog = line;
+      this.console.log(line);
     }
 
     return soapEnvelope(`
     <tptz:GetStatusResponse>
       <tptz:PTZStatus>
         <tt:Position>
-          <tt:PanTilt x="0" y="0" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>
+          <tt:PanTilt x="${x}" y="${y}" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>
           <tt:Zoom x="0" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"/>
         </tt:Position>
         <tt:MoveStatus>
-          <tt:PanTilt>IDLE</tt:PanTilt>
+          <tt:PanTilt>${moving ? "MOVING" : "IDLE"}</tt:PanTilt>
           <tt:Zoom>IDLE</tt:Zoom>
         </tt:MoveStatus>
         <tt:UtcTime>${new Date().toISOString()}</tt:UtcTime>
