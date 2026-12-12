@@ -71,6 +71,28 @@ export function assertInterfaceName(iface: string): string {
 }
 
 /**
+ * socat command that relays WS-Discovery for one proxy container.
+ *
+ * The proxy joins the multicast group on the camera's own IP and forwards each
+ * probe to Scrypted's ONVIF server for this camera (unicast UDP on the same
+ * port number as its HTTP port). socat sends the reply back from the proxy, so
+ * the NVR sees the ProbeMatch coming from the camera's IP. UniFi Protect
+ * identifies cameras by the source IP of that reply, so replies sent from
+ * Scrypted's own address are not picked up for new cameras.
+ *
+ * The membership uses the two-part form (group:camera-ip), which picks the
+ * interface that holds the camera's IP. The three-part form
+ * (group:address:interface) crashes with signal 11 in socat 1.8.0.3, the
+ * version in alpine/socat:latest as of 2026-12 (tested in a proxy container).
+ */
+export function buildWsDiscoveryRelayCommand(cameraIp: string, targetHost: string, targetPort: number): string {
+  const ip = assertIpv4Literal(cameraIp);
+  if (!/^[a-zA-Z0-9._-]+$/.test(targetHost)) throw new Error(`Invalid host: ${targetHost}`);
+  if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) throw new Error(`Invalid port: ${targetPort}`);
+  return `socat -T5 UDP4-RECVFROM:3702,ip-add-membership=239.255.255.250:${ip},reuseaddr,fork UDP4-SENDTO:${targetHost}:${targetPort}`;
+}
+
+/**
  * Build the host route command that makes a virtual camera IP reachable
  * through the macvlan shim.
  *
@@ -754,8 +776,13 @@ export class IpAliasManager {
     // physical IP) is unreachable from macvlan containers.
     let cmd: string[];
     const entrypoint = ["/bin/sh"];
+    // WS-Discovery relay (UDP 3702): replies leave from this proxy's IP.
+    const wsdRelay = buildWsDiscoveryRelayCommand(ip, sanitizeHost(scryptedIp), sanitizePort(proxyPort));
     if (rtspTargets && rtspTargets.length > 0) {
-      const socatCmds = [`socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`];
+      const socatCmds = [
+        `socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`,
+        wsdRelay,
+      ];
       rtspTargets.forEach((target, idx) => {
         const listenPort = 554 + idx;
         // Guard against a refreshed RTSP target whose port already equals this
@@ -785,7 +812,7 @@ export class IpAliasManager {
       });
       cmd = ["-c", routePrefix + socatCmds.map((c) => `${c} &`).join(" ") + " wait"];
     } else {
-      cmd = ["-c", `${routePrefix}socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`];
+      cmd = ["-c", `${routePrefix}socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)} & ${wsdRelay} & wait`];
     }
 
     // Create proxy container on our dedicated macvlan network with unique MAC.

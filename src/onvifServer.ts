@@ -1483,6 +1483,10 @@ export class OnvifServer {
   // ─── WS-Discovery ────────────────────────────────────────────────
 
   private startDiscovery() {
+    if (this.config.proxyMode) {
+      this.startProxyDiscovery();
+      return;
+    }
     try {
       // Listener socket: receives multicast probes on 0.0.0.0:3702
       this.discoverySocket = dgram.createSocket({
@@ -1547,6 +1551,40 @@ export class OnvifServer {
     }
   }
 
+  /**
+   * Proxy mode: the camera's macvlan proxy container joins the WS-Discovery
+   * multicast group on the camera's own IP and relays each probe here, as
+   * unicast UDP on this server's port. Replying to the relay sends the
+   * ProbeMatch back out through the proxy, so the NVR sees it coming from the
+   * camera's IP instead of Scrypted's (UniFi Protect ignores the latter for
+   * new cameras). Scrypted itself no longer answers multicast probes here.
+   */
+  private startProxyDiscovery() {
+    try {
+      this.discoverySocket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+      this.discoverySocket.on("error", (err) => {
+        this.console.warn(`WS-Discovery relay socket error for ${this.config.deviceName}: ${err.message}`);
+      });
+      this.discoverySocket.on("message", (msg, rinfo) => {
+        const message = msg.toString();
+        if (message.includes("Probe") && message.includes("NetworkVideoTransmitter")) {
+          const messageIdMatch = message.match(/<[^>]*MessageID[^>]*>([^<]+)<\//);
+          const probeMessageId = messageIdMatch?.[1] ?? `urn:uuid:${uuidv4()}`;
+          this.sendProbeMatch(rinfo, probeMessageId);
+        }
+      });
+      this.discoverySocket.bind(this.assignedPort, () => {
+        this.console.log(
+          `WS-Discovery active for ${this.config.deviceName} (relayed by proxy ${this.serviceIp}, UDP ${this.assignedPort})`,
+        );
+      });
+    } catch (e) {
+      this.console.warn(
+        `Failed to start WS-Discovery relay for ${this.config.deviceName}: ${(e as Error).message}`,
+      );
+    }
+  }
+
   private stopDiscovery() {
     if (this.discoverySocket) {
       try {
@@ -1572,7 +1610,8 @@ export class OnvifServer {
   }
 
   private sendBye() {
-    if (!this.discoverySocket) return;
+    // Proxy mode: a multicast Bye would leave from Scrypted's IP, not the camera's.
+    if (!this.discoverySocket || this.config.proxyMode) return;
 
     const bye = `<?xml version="1.0" encoding="UTF-8"?>
 <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
