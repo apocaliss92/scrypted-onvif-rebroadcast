@@ -58,4 +58,8 @@ export interface OnvifServiceConfig {
     getPtzPosition?: () => Promise<{ pan: number; tilt: number; moving?: boolean } | null | undefined>;
     /** Current presets of the device (token → name), from ptzCapabilities.presets. */
     getPtzPresets?: () => Record<string, string>;
+    /** Save the current position as a preset; resolves to the preset token. Absent if the device can't save presets. */
+    ptzSetPreset?: (token: string, name: string) => Promise<string>;
+    /** Delete a saved preset. Absent if the device can't remove presets. */
+    ptzRemovePreset?: (token: string) => Promise<void>;
 }

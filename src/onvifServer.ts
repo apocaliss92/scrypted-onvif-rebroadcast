@@ -465,6 +465,8 @@ export class OnvifServer {
     if (body.includes("GotoHomePosition")) return this.ptzGotoHome(body);
     if (body.includes("GotoPreset")) return this.ptzGotoPreset(body);
     if (body.includes("GetPresets")) return this.ptzGetPresets(body);
+    if (body.includes("SetPreset")) return this.ptzSetPreset(body);
+    if (body.includes("RemovePreset")) return this.ptzRemovePreset(body);
     if (body.includes("GetStatus") && url.includes("ptz"))
       return this.ptzGetStatus(body);
 
@@ -1241,6 +1243,44 @@ export class OnvifServer {
     }
     this.config.ptzCommand?.({ movement: "Preset", preset: presetToken });
     return soapEnvelope(`<tptz:GotoPresetResponse/>`);
+  }
+
+  /**
+   * SetPreset: save the current position. Scrypted's PTZ interface has no save
+   * operation, so this goes through the device's "ptzSavePreset" setting when
+   * the device provides one (config.ptzSetPreset); otherwise it is not supported.
+   */
+  private async ptzSetPreset(body: string): Promise<string> {
+    if (!this.config.capabilities.hasPtz || !this.config.ptzSetPreset) {
+      return this.soapFault("Sender", "Saving presets is not supported by this camera");
+    }
+    const token = this.extractValue(body, "PresetToken");
+    const name = this.extractValue(body, "PresetName");
+    this.console.log(`PTZ SetPreset token="${token}" name="${name}" for ${this.config.deviceName}`);
+    try {
+      const saved = await this.config.ptzSetPreset(token, name);
+      return soapEnvelope(
+        `<tptz:SetPresetResponse><tptz:PresetToken>${this.escXml(String(saved))}</tptz:PresetToken></tptz:SetPresetResponse>`,
+      );
+    } catch (e) {
+      this.console.warn(`PTZ SetPreset failed for ${this.config.deviceName}: ${(e as Error).message}`);
+      return this.soapFault("Receiver", "Could not save preset");
+    }
+  }
+
+  private async ptzRemovePreset(body: string): Promise<string> {
+    if (!this.config.capabilities.hasPtz || !this.config.ptzRemovePreset) {
+      return this.soapFault("Sender", "Removing presets is not supported by this camera");
+    }
+    const token = this.extractValue(body, "PresetToken");
+    this.console.log(`PTZ RemovePreset token="${token}" for ${this.config.deviceName}`);
+    try {
+      await this.config.ptzRemovePreset(token);
+      return soapEnvelope(`<tptz:RemovePresetResponse/>`);
+    } catch (e) {
+      this.console.warn(`PTZ RemovePreset failed for ${this.config.deviceName}: ${(e as Error).message}`);
+      return this.soapFault("Sender", "No such preset");
+    }
   }
 
   private ptzGetPresets(body: string): string {

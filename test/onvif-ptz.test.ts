@@ -247,3 +247,70 @@ describe("PTZ AbsoluteMove", () => {
     expect(commands).toEqual([{ movement: "Absolute", pan: undefined, tilt: undefined }]);
   });
 });
+
+describe("PTZ SetPreset / RemovePreset", () => {
+  const setPreset = soap(
+    "<tptz:SetPreset><tptz:ProfileToken>profile_0</tptz:ProfileToken><tptz:PresetName>Gate</tptz:PresetName></tptz:SetPreset>",
+  );
+  const removePreset = soap(
+    "<tptz:RemovePreset><tptz:ProfileToken>profile_0</tptz:ProfileToken><tptz:PresetToken>3</tptz:PresetToken></tptz:RemovePreset>",
+  );
+
+  it("SetPreset saves through the device and answers the token it chose", async () => {
+    const calls: any[] = [];
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({
+        ptzSetPreset: async (token, name) => {
+          calls.push({ token, name });
+          return "3";
+        },
+      }),
+    );
+    const xml = await route(server, setPreset);
+    expect(calls).toEqual([{ token: "", name: "Gate" }]);
+    expect(xml).toContain("<tptz:SetPresetResponse><tptz:PresetToken>3</tptz:PresetToken></tptz:SetPresetResponse>");
+  });
+
+  it("SetPreset answers a fault when the device cannot save presets", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig());
+    expect(await route(server, setPreset)).toContain("Saving presets is not supported");
+  });
+
+  it("SetPreset answers a fault when saving fails", async () => {
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ ptzSetPreset: () => Promise.reject(new Error("full")) }),
+    );
+    expect(await route(server, setPreset)).toContain("Could not save preset");
+  });
+
+  it("RemovePreset removes through the device", async () => {
+    const removed: string[] = [];
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({ ptzRemovePreset: async (token) => void removed.push(token) }),
+    );
+    const xml = await route(server, removePreset);
+    expect(xml).toContain("RemovePresetResponse");
+    expect(removed).toEqual(["3"]);
+  });
+
+  it("RemovePreset answers a fault when the device cannot remove presets", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig());
+    expect(await route(server, removePreset)).toContain("Removing presets is not supported");
+  });
+
+  it("GetPresets is not mistaken for SetPreset", async () => {
+    const server = new OnvifServer(
+      quietConsole,
+      makeConfig({
+        getPtzPresets: () => ({ "1": "Door" }),
+        ptzSetPreset: async () => {
+          throw new Error("must not be called");
+        },
+      }),
+    );
+    expect(await route(server, soap("<tptz:GetPresets/>"))).toContain("GetPresetsResponse");
+  });
+});
