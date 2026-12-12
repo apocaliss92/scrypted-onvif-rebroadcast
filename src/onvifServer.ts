@@ -226,10 +226,10 @@ export class OnvifServer {
         req.destroy();
       }
     });
-    req.on("end", () => {
+    req.on("end", async () => {
       if (aborted) return;
       try {
-        const response = this.routeSoapRequest(body, url, req);
+        const response = await this.routeSoapRequest(body, url, req);
         if (response === "__HTTP_DIGEST_CHALLENGE__") {
           this.sendDigestChallenge(res);
           return;
@@ -414,7 +414,7 @@ export class OnvifServer {
     body: string,
     url: string,
     req?: http.IncomingMessage,
-  ): string {
+  ): string | Promise<string> {
     // These endpoints are always unauthenticated (needed for initial discovery/capability negotiation)
     if (body.includes("GetSystemDateAndTime"))
       return this.getSystemDateAndTime();
