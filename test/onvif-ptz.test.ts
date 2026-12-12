@@ -195,3 +195,22 @@ describe("PTZ presets", () => {
     expect(commands).toEqual([]);
   });
 });
+
+describe("PTZ home position", () => {
+  it("GotoHomePosition forwards a Home movement", async () => {
+    const commands: any[] = [];
+    const server = new OnvifServer(quietConsole, makeConfig({ ptzCommand: (c) => commands.push(c) }));
+    const xml = await route(
+      server,
+      soap("<tptz:GotoHomePosition><tptz:ProfileToken>profile_0</tptz:ProfileToken></tptz:GotoHomePosition>"),
+    );
+    expect(xml).toContain("GotoHomePositionResponse");
+    expect(commands).toEqual([{ movement: "Home" }]);
+  });
+
+  it("the PTZ node advertises a fixed home position", async () => {
+    const server = new OnvifServer(quietConsole, makeConfig());
+    const xml = await route(server, soap("<tptz:GetNodes/>"));
+    expect(xml).toContain('FixedHomePosition="true"');
+  });
+});

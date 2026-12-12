@@ -1155,7 +1155,7 @@ export class OnvifServer {
 
     return soapEnvelope(`
     <tptz:GetNodesResponse>
-      <tptz:PTZNode token="ptz_node_0" FixedHomePosition="false">
+      <tptz:PTZNode token="ptz_node_0" FixedHomePosition="true">
         <tt:Name>PTZ Node</tt:Name>
         <tt:SupportedPTZSpaces>${panTiltSpaces}${zoomSpaces}
         </tt:SupportedPTZSpaces>
@@ -1222,6 +1222,7 @@ export class OnvifServer {
       return this.soapFault("Sender", "PTZ not supported");
     }
     this.console.log(`PTZ GotoHome request for ${this.config.deviceName}`);
+    this.config.ptzCommand?.({ movement: "Home" });
     return soapEnvelope(`<tptz:GotoHomePositionResponse/>`);
   }
 
