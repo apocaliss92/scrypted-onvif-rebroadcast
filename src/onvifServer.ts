@@ -1484,10 +1484,7 @@ export class OnvifServer {
 
   private startDiscovery() {
     try {
-      // Listener socket: receives multicast probes on 0.0.0.0:3702. In proxy mode
-      // the camera's proxy container relays them here as unicast instead, so the
-      // reply goes back out through the proxy, from the camera's own IP.
-      const proxyMode = this.config.proxyMode;
+      // Listener socket: receives multicast probes on 0.0.0.0:3702
       this.discoverySocket = dgram.createSocket({
         type: "udp4",
         reuseAddr: true,
@@ -1513,9 +1510,10 @@ export class OnvifServer {
         }
       });
 
-      this.discoverySocket.bind(proxyMode ? this.assignedPort : WS_DISCOVERY_PORT, () => {
+      // Proxy mode: the proxy container relays probes to our ONVIF port instead.
+      this.discoverySocket.bind(this.config.proxyMode ? this.assignedPort : WS_DISCOVERY_PORT, () => {
         try {
-          if (!proxyMode) this.discoverySocket!.addMembership(WS_DISCOVERY_ADDR);
+          this.discoverySocket!.addMembership(WS_DISCOVERY_ADDR);
           this.console.log(`WS-Discovery active for ${this.config.deviceName}`);
         } catch (e) {
           this.console.warn(
@@ -1575,8 +1573,7 @@ export class OnvifServer {
   }
 
   private sendBye() {
-    // Proxy mode: a multicast Bye would leave from Scrypted's IP, not the camera's.
-    if (!this.discoverySocket || this.config.proxyMode) return;
+    if (!this.discoverySocket) return;
 
     const bye = `<?xml version="1.0" encoding="UTF-8"?>
 <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"

@@ -754,12 +754,6 @@ export class IpAliasManager {
     // physical IP) is unreachable from macvlan containers.
     let cmd: string[];
     const entrypoint = ["/bin/sh"];
-    // Relay WS-Discovery probes too, so the reply leaves from this camera's IP:
-    // UniFi Protect ignores new cameras whose reply comes from another address.
-    // (Adding the interface name to ip-add-membership crashes socat 1.8.0.3.)
-    const wsdRelay =
-      `socat -T5 UDP4-RECVFROM:3702,ip-add-membership=239.255.255.250:${assertIpv4Literal(ip)},reuseaddr,fork ` +
-      `UDP4-SENDTO:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`;
     if (rtspTargets && rtspTargets.length > 0) {
       const socatCmds = [`socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`];
       rtspTargets.forEach((target, idx) => {
@@ -789,10 +783,14 @@ export class IpAliasManager {
         }
         socatCmds.push(`socat TCP-LISTEN:${sanitizePort(listenPort)},fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(targetPort)}`);
       });
-      cmd = ["-c", `${wsdRelay} & ` + routePrefix + socatCmds.map((c) => `${c} &`).join(" ") + " wait"];
+      cmd = ["-c", routePrefix + socatCmds.map((c) => `${c} &`).join(" ") + " wait"];
     } else {
-      cmd = ["-c", `${wsdRelay} & ${routePrefix}socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`];
+      cmd = ["-c", `${routePrefix}socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`];
     }
+
+    // Relay WS-Discovery too, so replies leave from the camera's IP: UniFi Protect
+    // doesn't list a new camera whose reply comes from another address.
+    cmd[1] = `socat UDP4-RECVFROM:3702,ip-add-membership=239.255.255.250:${sanitizeHost(ip)},reuseaddr,fork UDP4-SENDTO:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)} & ${cmd[1]}`;
 
     // Create proxy container on our dedicated macvlan network with unique MAC.
     // The MAC must be set on the network endpoint (NetworkingConfig.EndpointsConfig):
