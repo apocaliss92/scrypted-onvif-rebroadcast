@@ -50,5 +50,16 @@ export interface OnvifServiceConfig {
     /** Callback to get a JPEG snapshot from the camera */
     getSnapshot?: () => Promise<Buffer>;
     /** Callback to forward a PTZ command to the camera (Scrypted PanTiltZoomCommand). */
-    ptzCommand?: (command: { movement?: string; pan?: number; tilt?: number; speed?: number }) => void;
+    ptzCommand?: (command: { movement?: string; pan?: number; tilt?: number; speed?: number; preset?: string }) => void;
+    /**
+     * Current position in ONVIF generic space (-1..1). null = the device doesn't track its
+     * position (GetStatus reports 0,0 as before); undefined = it does, but it's unknown now.
+     */
+    getPtzPosition?: () => Promise<{ pan: number; tilt: number; moving?: boolean } | null | undefined>;
+    /** Current presets of the device (token → name), from ptzCapabilities.presets. */
+    getPtzPresets?: () => Record<string, string>;
+    /** Save the current position as a preset; resolves to the preset token. Absent if the device can't save presets. */
+    ptzSetPreset?: (token: string, name: string) => Promise<string>;
+    /** Delete a saved preset. Absent if the device can't remove presets. */
+    ptzRemovePreset?: (token: string) => Promise<void>;
 }

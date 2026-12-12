@@ -645,6 +645,22 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
     const device = systemManager.getDeviceById(this.id);
     const deviceInfo = device?.info;
 
+    // Optional device settings used for presets/position (not part of Scrypted's PanTiltZoom
+    // interface). Detected per request, cached for 60 s, so a device that gains them later works.
+    let settingKeysCache: { at: number; keys: Set<string> } | undefined;
+    const hasDeviceSetting = async (key: string): Promise<boolean> => {
+      if (!capabilities.hasPtz) return false;
+      if (!settingKeysCache || Date.now() - settingKeysCache.at > 60_000) {
+        try {
+          const settings = await (systemManager.getDeviceById(this.id) as any)?.getSettings?.();
+          settingKeysCache = { at: Date.now(), keys: new Set((settings ?? []).map((s: any) => s.key)) };
+        } catch {
+          settingKeysCache = { at: Date.now(), keys: new Set() };
+        }
+      }
+      return settingKeysCache.keys.has(key);
+    };
+    let positionCache: { at: number; pos: { pan: number; tilt: number; moving?: boolean } | undefined } | undefined;
     const config: OnvifServiceConfig = {
       deviceName: device?.name || this.name || '',
       deviceId: this.id,
@@ -678,6 +694,47 @@ export class OnvifRebroadcastCameraMixin extends SettingsMixinDeviceBase<any> {
           this.console.error("PTZ forward error", e);
         }
       },
+      // Not part of Scrypted's PanTiltZoom interface: devices that track their position
+      // expose a read-only "ptzPosition" setting with JSON {"pan","tilt","moving"} (-1..1).
+      getPtzPosition: capabilities.hasPtz
+        ? async () => {
+            if (!(await hasDeviceSetting("ptzPosition"))) return null; // device doesn't track position
+            // NVRs may poll GetStatus; reading all settings is not free, so reuse a recent answer.
+            if (positionCache && Date.now() - positionCache.at < 700) return positionCache.pos;
+            const cam = systemManager.getDeviceById(this.id) as any;
+            const settings = await cam.getSettings();
+            const raw = settings?.find((s: any) => s.key === "ptzPosition")?.value;
+            const parsed = raw ? JSON.parse(String(raw)) : undefined;
+            const pos = parsed && typeof parsed.pan === "number" && typeof parsed.tilt === "number" ? parsed : undefined;
+            positionCache = { at: Date.now(), pos };
+            return pos;
+          }
+        : undefined,
+      getPtzPresets: () => {
+        const cam = systemManager.getDeviceById(this.id) as any;
+        return { ...(cam?.ptzCapabilities?.presets ?? {}) };
+      },
+      // Saving/removing presets is not part of Scrypted's PanTiltZoom interface; devices
+      // that support it expose "ptzSavePreset"/"ptzRemovePreset" settings.
+      ptzSetPreset: capabilities.hasPtz
+        ? async (token, name) => {
+            if (!(await hasDeviceSetting("ptzSavePreset"))) throw new Error("Device cannot save presets");
+            const cam = systemManager.getDeviceById(this.id) as any;
+            const before = { ...(cam?.ptzCapabilities?.presets ?? {}) };
+            await cam.putSetting("ptzSavePreset", JSON.stringify({ token, name: name || token }));
+            const after = cam?.ptzCapabilities?.presets ?? {};
+            if (token && after[token] !== undefined) return token;
+            const added = Object.keys(after).find((t) => before[t] === undefined);
+            return added ?? Object.keys(after).find((t) => after[t] === (name || token)) ?? token;
+          }
+        : undefined,
+      ptzRemovePreset: capabilities.hasPtz
+        ? async (token) => {
+            if (!(await hasDeviceSetting("ptzRemovePreset"))) throw new Error("Device cannot remove presets");
+            const cam = systemManager.getDeviceById(this.id) as any;
+            await cam.putSetting("ptzRemovePreset", token);
+          }
+        : undefined,
     };
 
     this.onvifServer = new OnvifServer(this.console, config);

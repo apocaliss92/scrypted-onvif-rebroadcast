@@ -226,10 +226,10 @@ export class OnvifServer {
         req.destroy();
       }
     });
-    req.on("end", () => {
+    req.on("end", async () => {
       if (aborted) return;
       try {
-        const response = this.routeSoapRequest(body, url, req);
+        const response = await this.routeSoapRequest(body, url, req);
         if (response === "__HTTP_DIGEST_CHALLENGE__") {
           this.sendDigestChallenge(res);
           return;
@@ -414,7 +414,7 @@ export class OnvifServer {
     body: string,
     url: string,
     req?: http.IncomingMessage,
-  ): string {
+  ): string | Promise<string> {
     // These endpoints are always unauthenticated (needed for initial discovery/capability negotiation)
     if (body.includes("GetSystemDateAndTime"))
       return this.getSystemDateAndTime();
@@ -465,6 +465,8 @@ export class OnvifServer {
     if (body.includes("GotoHomePosition")) return this.ptzGotoHome(body);
     if (body.includes("GotoPreset")) return this.ptzGotoPreset(body);
     if (body.includes("GetPresets")) return this.ptzGetPresets(body);
+    if (body.includes("SetPreset")) return this.ptzSetPreset(body);
+    if (body.includes("RemovePreset")) return this.ptzRemovePreset(body);
     if (body.includes("GetStatus") && url.includes("ptz"))
       return this.ptzGetStatus(body);
 
@@ -1155,7 +1157,7 @@ export class OnvifServer {
 
     return soapEnvelope(`
     <tptz:GetNodesResponse>
-      <tptz:PTZNode token="ptz_node_0" FixedHomePosition="false">
+      <tptz:PTZNode token="ptz_node_0" FixedHomePosition="true">
         <tt:Name>PTZ Node</tt:Name>
         <tt:SupportedPTZSpaces>${panTiltSpaces}${zoomSpaces}
         </tt:SupportedPTZSpaces>
@@ -1170,10 +1172,10 @@ export class OnvifServer {
   }
 
   // Parse a PanTilt vector's x/y attributes (velocity for ContinuousMove, position for AbsoluteMove)
-  private parsePanTilt(body: string): { x: number; y: number } {
+  private parsePanTilt(body: string): { x: number; y: number; hasX: boolean; hasY: boolean } {
     const xm = body.match(/PanTilt[^>]*\bx="(-?[0-9.eE]+)"/i);
     const ym = body.match(/PanTilt[^>]*\by="(-?[0-9.eE]+)"/i);
-    return { x: xm ? parseFloat(xm[1]) : 0, y: ym ? parseFloat(ym[1]) : 0 };
+    return { x: xm ? parseFloat(xm[1]) : 0, y: ym ? parseFloat(ym[1]) : 0, hasX: !!xm, hasY: !!ym };
   }
 
   private ptzContinuousMove(body: string): string {
@@ -1193,9 +1195,10 @@ export class OnvifServer {
     if (!this.config.capabilities.hasPtz) {
       return this.soapFault("Sender", "PTZ not supported");
     }
-    const { x, y } = this.parsePanTilt(body);
-    this.console.log(`PTZ AbsoluteMove (${x}, ${y}) for ${this.config.deviceName}`);
-    this.config.ptzCommand?.({ movement: "Absolute", pan: x, tilt: y });
+    const { x, y, hasX, hasY } = this.parsePanTilt(body);
+    this.console.log(`PTZ AbsoluteMove (${hasX ? x : "keep"}, ${hasY ? y : "keep"}) for ${this.config.deviceName}`);
+    // A missing axis means "keep it where it is", not "go to 0".
+    this.config.ptzCommand?.({ movement: "Absolute", pan: hasX ? x : undefined, tilt: hasY ? y : undefined });
     return soapEnvelope(`<tptz:AbsoluteMoveResponse/>`);
   }
 
@@ -1222,6 +1225,7 @@ export class OnvifServer {
       return this.soapFault("Sender", "PTZ not supported");
     }
     this.console.log(`PTZ GotoHome request for ${this.config.deviceName}`);
+    this.config.ptzCommand?.({ movement: "Home" });
     return soapEnvelope(`<tptz:GotoHomePositionResponse/>`);
   }
 
@@ -1233,7 +1237,50 @@ export class OnvifServer {
     this.console.log(
       `PTZ GotoPreset ${presetToken} request for ${this.config.deviceName}`,
     );
+    const presets = this.config.getPtzPresets?.() ?? {};
+    if (!presetToken || presets[presetToken] === undefined) {
+      return this.soapFault("Sender", "No such preset");
+    }
+    this.config.ptzCommand?.({ movement: "Preset", preset: presetToken });
     return soapEnvelope(`<tptz:GotoPresetResponse/>`);
+  }
+
+  /**
+   * SetPreset: save the current position. Scrypted's PTZ interface has no save
+   * operation, so this goes through the device's "ptzSavePreset" setting when
+   * the device provides one (config.ptzSetPreset); otherwise it is not supported.
+   */
+  private async ptzSetPreset(body: string): Promise<string> {
+    if (!this.config.capabilities.hasPtz || !this.config.ptzSetPreset) {
+      return this.soapFault("Sender", "Saving presets is not supported by this camera");
+    }
+    const token = this.extractValue(body, "PresetToken");
+    const name = this.extractValue(body, "PresetName");
+    this.console.log(`PTZ SetPreset token="${token}" name="${name}" for ${this.config.deviceName}`);
+    try {
+      const saved = await this.config.ptzSetPreset(token, name);
+      return soapEnvelope(
+        `<tptz:SetPresetResponse><tptz:PresetToken>${this.escXml(String(saved))}</tptz:PresetToken></tptz:SetPresetResponse>`,
+      );
+    } catch (e) {
+      this.console.warn(`PTZ SetPreset failed for ${this.config.deviceName}: ${(e as Error).message}`);
+      return this.soapFault("Receiver", "Could not save preset");
+    }
+  }
+
+  private async ptzRemovePreset(body: string): Promise<string> {
+    if (!this.config.capabilities.hasPtz || !this.config.ptzRemovePreset) {
+      return this.soapFault("Sender", "Removing presets is not supported by this camera");
+    }
+    const token = this.extractValue(body, "PresetToken");
+    this.console.log(`PTZ RemovePreset token="${token}" for ${this.config.deviceName}`);
+    try {
+      await this.config.ptzRemovePreset(token);
+      return soapEnvelope(`<tptz:RemovePresetResponse/>`);
+    } catch (e) {
+      this.console.warn(`PTZ RemovePreset failed for ${this.config.deviceName}: ${(e as Error).message}`);
+      return this.soapFault("Sender", "No such preset");
+    }
   }
 
   private ptzGetPresets(body: string): string {
@@ -1241,24 +1288,67 @@ export class OnvifServer {
       return soapEnvelope(`<tptz:GetPresetsResponse/>`);
     }
 
-    // Return empty presets — real presets would come from the Scrypted device
-    return soapEnvelope(`<tptz:GetPresetsResponse/>`);
+    // Presets come from the Scrypted device's ptzCapabilities.presets (token → name).
+    const presets = this.config.getPtzPresets?.() ?? {};
+    const items = Object.entries(presets)
+      .map(([token, name]) =>
+        `<tptz:Preset token="${this.escXml(String(token))}"><tt:Name>${this.escXml(String(name))}</tt:Name></tptz:Preset>`)
+      .join("");
+    return soapEnvelope(`<tptz:GetPresetsResponse>${items}</tptz:GetPresetsResponse>`);
   }
 
-  private ptzGetStatus(body: string): string {
+  private lastStatusLog = "";
+
+  /**
+   * GetStatus reports the device's real position when it provides one (config.getPtzPosition).
+   * UniFi Protect saves its presets from this position and recalls them with AbsoluteMove,
+   * so a fixed (0, 0) would send every Protect preset to the centre.
+   */
+  private async ptzGetStatus(body: string): Promise<string> {
     if (!this.config.capabilities.hasPtz) {
       return this.soapFault("Sender", "PTZ not supported");
+    }
+    let x = 0;
+    let y = 0;
+    let moving = false;
+    let known = false;
+    let tracked = false;
+    try {
+      const pos = await this.config.getPtzPosition?.();
+      tracked = pos !== null && pos !== undefined ? true : pos === undefined && !!this.config.getPtzPosition;
+      if (pos && Number.isFinite(pos.pan) && Number.isFinite(pos.tilt)) {
+        x = Math.min(1, Math.max(-1, pos.pan));
+        y = Math.min(1, Math.max(-1, pos.tilt));
+        moving = !!pos.moving;
+        known = true;
+      }
+    } catch (e) {
+      this.console.warn(`PTZ GetStatus position failed for ${this.config.deviceName}: ${(e as Error).message}`);
+    }
+    if (!known && tracked) {
+      // The device tracks its position but it is unknown right now: a fault is better than
+      // (0, 0), which an NVR would store as a preset at the centre.
+      if (this.lastStatusLog !== "unknown") {
+        this.lastStatusLog = "unknown";
+        this.console.warn(`PTZ GetStatus: position unknown for ${this.config.deviceName}`);
+      }
+      return this.soapFault("Receiver", "Position currently unknown");
+    }
+    const line = `PTZ GetStatus (${x}, ${y})${moving ? " moving" : ""} for ${this.config.deviceName}`;
+    if (line !== this.lastStatusLog) {
+      this.lastStatusLog = line;
+      this.console.log(line);
     }
 
     return soapEnvelope(`
     <tptz:GetStatusResponse>
       <tptz:PTZStatus>
         <tt:Position>
-          <tt:PanTilt x="0" y="0" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>
+          <tt:PanTilt x="${x}" y="${y}" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>
           <tt:Zoom x="0" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"/>
         </tt:Position>
         <tt:MoveStatus>
-          <tt:PanTilt>IDLE</tt:PanTilt>
+          <tt:PanTilt>${moving ? "MOVING" : "IDLE"}</tt:PanTilt>
           <tt:Zoom>IDLE</tt:Zoom>
         </tt:MoveStatus>
         <tt:UtcTime>${new Date().toISOString()}</tt:UtcTime>
