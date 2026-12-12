@@ -1170,10 +1170,10 @@ export class OnvifServer {
   }
 
   // Parse a PanTilt vector's x/y attributes (velocity for ContinuousMove, position for AbsoluteMove)
-  private parsePanTilt(body: string): { x: number; y: number } {
+  private parsePanTilt(body: string): { x: number; y: number; hasX: boolean; hasY: boolean } {
     const xm = body.match(/PanTilt[^>]*\bx="(-?[0-9.eE]+)"/i);
     const ym = body.match(/PanTilt[^>]*\by="(-?[0-9.eE]+)"/i);
-    return { x: xm ? parseFloat(xm[1]) : 0, y: ym ? parseFloat(ym[1]) : 0 };
+    return { x: xm ? parseFloat(xm[1]) : 0, y: ym ? parseFloat(ym[1]) : 0, hasX: !!xm, hasY: !!ym };
   }
 
   private ptzContinuousMove(body: string): string {
@@ -1193,9 +1193,10 @@ export class OnvifServer {
     if (!this.config.capabilities.hasPtz) {
       return this.soapFault("Sender", "PTZ not supported");
     }
-    const { x, y } = this.parsePanTilt(body);
-    this.console.log(`PTZ AbsoluteMove (${x}, ${y}) for ${this.config.deviceName}`);
-    this.config.ptzCommand?.({ movement: "Absolute", pan: x, tilt: y });
+    const { x, y, hasX, hasY } = this.parsePanTilt(body);
+    this.console.log(`PTZ AbsoluteMove (${hasX ? x : "keep"}, ${hasY ? y : "keep"}) for ${this.config.deviceName}`);
+    // A missing axis means "keep it where it is", not "go to 0".
+    this.config.ptzCommand?.({ movement: "Absolute", pan: hasX ? x : undefined, tilt: hasY ? y : undefined });
     return soapEnvelope(`<tptz:AbsoluteMoveResponse/>`);
   }
 

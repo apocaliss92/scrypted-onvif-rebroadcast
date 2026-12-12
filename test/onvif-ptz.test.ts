@@ -214,3 +214,36 @@ describe("PTZ home position", () => {
     expect(xml).toContain('FixedHomePosition="true"');
   });
 });
+
+describe("PTZ AbsoluteMove", () => {
+  const absoluteMove = (position: string) =>
+    soap(
+      `<tptz:AbsoluteMove><tptz:ProfileToken>profile_0</tptz:ProfileToken><tptz:Position>${position}</tptz:Position></tptz:AbsoluteMove>`,
+    );
+
+  it("forwards both axes", async () => {
+    const commands: any[] = [];
+    const server = new OnvifServer(quietConsole, makeConfig({ ptzCommand: (c) => commands.push(c) }));
+    const xml = await route(server, absoluteMove('<tt:PanTilt x="-0.206" y="-0.6"/>'));
+    expect(xml).toContain("AbsoluteMoveResponse");
+    expect(commands).toEqual([{ movement: "Absolute", pan: -0.206, tilt: -0.6 }]);
+  });
+
+  it("passes undefined (keep) for a missing axis instead of 0", async () => {
+    const commands: any[] = [];
+    const server = new OnvifServer(quietConsole, makeConfig({ ptzCommand: (c) => commands.push(c) }));
+    await route(server, absoluteMove('<tt:PanTilt y="0.5"/>'));
+    await route(server, absoluteMove('<tt:PanTilt x="0.25"/>'));
+    expect(commands).toEqual([
+      { movement: "Absolute", pan: undefined, tilt: 0.5 },
+      { movement: "Absolute", pan: 0.25, tilt: undefined },
+    ]);
+  });
+
+  it("keeps both axes when the request has no PanTilt", async () => {
+    const commands: any[] = [];
+    const server = new OnvifServer(quietConsole, makeConfig({ ptzCommand: (c) => commands.push(c) }));
+    await route(server, absoluteMove('<tt:Zoom x="0"/>'));
+    expect(commands).toEqual([{ movement: "Absolute", pan: undefined, tilt: undefined }]);
+  });
+});
