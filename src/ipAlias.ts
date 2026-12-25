@@ -788,6 +788,10 @@ export class IpAliasManager {
       cmd = ["-c", `${routePrefix}socat TCP-LISTEN:8000,fork,reuseaddr TCP:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)}`];
     }
 
+    // Relay WS-Discovery too, so replies leave from the camera's IP: UniFi Protect
+    // doesn't list a new camera whose reply comes from another address.
+    cmd[1] = `socat UDP4-RECVFROM:3702,ip-add-membership=239.255.255.250:${sanitizeHost(ip)},reuseaddr,fork UDP4-SENDTO:${sanitizeHost(scryptedIp)}:${sanitizePort(proxyPort)} & ${cmd[1]}`;
+
     // Create proxy container on our dedicated macvlan network with unique MAC.
     // The MAC must be set on the network endpoint (NetworkingConfig.EndpointsConfig):
     // the top-level MacAddress field was deprecated in Docker API v1.44 (Docker 25)

@@ -1510,7 +1510,8 @@ export class OnvifServer {
         }
       });
 
-      this.discoverySocket.bind(WS_DISCOVERY_PORT, () => {
+      // Proxy mode: the proxy container relays probes to our ONVIF port instead.
+      this.discoverySocket.bind(this.config.proxyMode ? this.assignedPort : WS_DISCOVERY_PORT, () => {
         try {
           this.discoverySocket!.addMembership(WS_DISCOVERY_ADDR);
           this.console.log(`WS-Discovery active for ${this.config.deviceName}`);
