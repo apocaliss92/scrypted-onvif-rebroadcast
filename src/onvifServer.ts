@@ -1349,7 +1349,7 @@ export class OnvifServer {
     }
   }
 
-  private createPullPointSubscription(): string {
+  private addSubscription(subId: string): PullPointSubscription {
     // Cap subscriptions to prevent memory exhaustion
     if (this.subscriptions.size >= MAX_SUBSCRIPTIONS) {
       // Evict oldest subscription
@@ -1357,16 +1357,44 @@ export class OnvifServer {
       if (oldest) this.subscriptions.delete(oldest);
     }
 
-    const subId = uuidv4();
     const now = new Date();
-    const terminationTime = new Date(now.getTime() + 60 * 60 * 1000); // 1 hour
-
-    this.subscriptions.set(subId, {
+    const sub: PullPointSubscription = {
       id: subId,
       events: [],
       createdAt: now,
-      terminationTime,
-    });
+      terminationTime: new Date(now.getTime() + 60 * 60 * 1000), // 1 hour
+    };
+    this.subscriptions.set(subId, sub);
+    return sub;
+  }
+
+  /**
+   * Look up the subscription a PullMessages/Renew request refers to.
+   *
+   * Subscriptions only live in memory, so a plugin restart (manual, scheduled
+   * or after an update) drops them all. Clients such as UniFi Protect keep
+   * pulling and renewing the subscription reference they already hold, and
+   * because those calls keep succeeding they never re-subscribe: events stop
+   * reaching the client silently, until the client is restarted or the
+   * camera is re-adopted. To recover, re-create an unknown subscription under
+   * the id the client is still using.
+   */
+  private getOrRestoreSubscription(
+    subId: string | null,
+  ): PullPointSubscription | undefined {
+    if (!subId) return this.subscriptions.values().next().value;
+    const existing = this.subscriptions.get(subId);
+    if (existing) return existing;
+
+    this.console.log(
+      `PullPoint subscription ${subId} unknown (plugin restarted?), re-creating it for ${this.config.deviceName}`,
+    );
+    return this.addSubscription(subId);
+  }
+
+  private createPullPointSubscription(): string {
+    const subId = uuidv4();
+    const { createdAt: now, terminationTime } = this.addSubscription(subId);
 
     this.console.log(
       `PullPoint subscription created: ${subId} for ${this.config.deviceName}`,
@@ -1386,10 +1414,7 @@ export class OnvifServer {
 
   private pullMessages(body: string): string {
     // Try to find the subscription ID from the request URL or body
-    const subId = this.findSubscriptionId(body);
-    const sub = subId
-      ? this.subscriptions.get(subId)
-      : this.subscriptions.values().next().value;
+    const sub = this.getOrRestoreSubscription(this.findSubscriptionId(body));
 
     const now = new Date();
     const terminationTime = new Date(now.getTime() + 60 * 60 * 1000);
@@ -1453,7 +1478,7 @@ export class OnvifServer {
 
   private renewSubscription(body: string): string {
     const subId = this.findSubscriptionId(body);
-    const sub = subId ? this.subscriptions.get(subId) : undefined;
+    const sub = subId ? this.getOrRestoreSubscription(subId) : undefined;
     const now = new Date();
     const terminationTime = new Date(now.getTime() + 60 * 60 * 1000);
 
