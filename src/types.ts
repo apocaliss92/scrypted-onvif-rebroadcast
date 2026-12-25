@@ -9,6 +9,11 @@ export interface RtspStreamInfo {
     audioChannels?: number;
 }
 
+export interface Resolution {
+    width: number;
+    height: number;
+}
+
 export interface DeviceCapabilities {
     hasPtz: boolean;
     ptzCapabilities?: {
